@@ -1,6 +1,10 @@
 #!/bin/sh
 # NetworkManager dispatcher: a connection came up or went down, so apply each network's profile again.
+# A failure never blocks the connection, but it is written to the journal (tag windoesnot-firewall).
 case "$2" in
-  up|down|vpn-up|vpn-down) /usr/lib/windoesnot/windoesnot-firewall reload >/dev/null 2>&1 || true ;;
+  up|down|vpn-up|vpn-down)
+    if ! output=$(/usr/lib/windoesnot/windoesnot-firewall reload 2>&1); then
+      logger -t windoesnot-firewall -p daemon.err "reload after $2 on $1 failed: $output"
+    fi ;;
 esac
 exit 0
