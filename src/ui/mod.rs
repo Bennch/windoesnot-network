@@ -3,6 +3,7 @@
 pub mod common;
 pub mod devices_page;
 pub mod ethernet_page;
+pub mod firewall_page;
 pub mod hotspot_page;
 pub mod profiles_page;
 pub mod wifi_page;
@@ -31,3 +32,5 @@ pub fn icon_name<'a>(primary: &'a str, fallbacks: &'a [&'a str]) -> &'a str {
 
     primary
 }
+
+pub mod firewall_controls;

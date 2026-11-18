@@ -9,6 +9,8 @@ use std::io::Write;
 use crate::window::AdwNetworkWindow;
 
 pub mod config;
+pub mod firewall_sockets;
+pub mod firewall_client;
 pub mod hotspot;
 pub mod hotspot_runtime;
 pub mod leases;
@@ -110,10 +112,25 @@ pub fn run() -> glib::ExitCode {
     hotspot::spawn_runtime_daemon();
 
 
-    let app = adw::Application::builder().application_id(APP_ID).build();
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gtk4::gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .build();
 
     app.connect_startup(|_| desktop::setup());
     app.connect_activate(build_ui);
+    // `--page <name>` opens a page directly (first start and running instance alike).
+    app.connect_command_line(|app, command_line| {
+        let arguments: Vec<String> = command_line.arguments().iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let page = arguments.iter().position(|a| a == "--page").and_then(|i| arguments.get(i + 1)).cloned();
+        build_ui(app);
+        if let (Some(page), Some(window)) = (page, app.active_window()) {
+            if matches!(page.as_str(), "wifi" | "ethernet" | "hotspot" | "devices" | "profiles" | "firewall") {
+                let _ = window.activate_action("win.show-page", Some(&page.to_variant()));
+            }
+        }
+        0.into()
+    });
     let result = app.run();
 
     rt.shutdown_timeout(std::time::Duration::from_secs(5));

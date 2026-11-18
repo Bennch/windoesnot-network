@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Unprivileged test double; writes only the explicit FAKE_FIREWALL_STATE file."""
+import json
+import os
+import sys
+
+args = sys.argv[1:]
+if os.environ.get('FAKE_FIREWALL_LOG'):
+    with open(os.environ['FAKE_FIREWALL_LOG'], 'a', encoding='utf-8') as log:
+        log.write(json.dumps(args) + '\n')
+if os.environ.get('FAKE_FIREWALL_EXIT'):
+    sys.exit(int(os.environ['FAKE_FIREWALL_EXIT']))
+if os.environ.get('FAKE_FIREWALL_ERROR'):
+    print(json.dumps({'ok': False, 'error': os.environ['FAKE_FIREWALL_ERROR']}))
+    sys.exit(1)
+commands = ('enable', 'disable', 'add-rule', 'remove-rule', 'set-rule', 'set-profile', 'set-default-profile', 'template', 'reload', 'reset')
+if not args or args[0] not in commands:
+    print(json.dumps({'ok': False, 'error': 'unknown command'}))
+    sys.exit(1)
+path = os.environ.get('FAKE_FIREWALL_STATE')
+result = {'ok': True}
+if path:
+    try:
+        with open(path, encoding='utf-8') as f:
+            state = json.load(f)
+        cmd = args[0]
+        if cmd in ('enable', 'disable'):
+            state['enabled'] = cmd == 'enable'
+            state.setdefault('active', {})['table_loaded'] = state['enabled']
+        elif cmd == 'set-default-profile':
+            state['default_profile'] = args[1]
+        elif cmd == 'set-profile':
+            options = dict(zip(args[3::2], args[4::2]))
+            state.setdefault('connections', {})[args[1]] = {'profile': args[2], 'name': options.get('--name', ''), 'interface': options.get('--interface', '')}
+        elif cmd == 'add-rule':
+            options = dict(zip(args[1::2], args[2::2]))
+            rule_id = 'fake-' + str(len(state.setdefault('rules', [])) + 1)
+            rule = {'id': rule_id, 'name': options['--name'], 'protocol': options['--protocol'], 'port': int(options['--port']), 'end_port': int(options.get('--end-port', options['--port'])), 'source': options['--source'], 'profiles': options['--profile'].split(','), 'action': options['--action'], 'enabled': True, 'template': options.get('--template')}
+            state['rules'].append(rule)
+            result['id'] = rule_id
+        elif cmd == 'remove-rule':
+            state['rules'] = [r for r in state['rules'] if r['id'] != args[1]]
+        elif cmd == 'set-rule':
+            next(r for r in state['rules'] if r['id'] == args[1])['enabled'] = args[3] == 'true'
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(state, f)
+    except (OSError, ValueError, KeyError, IndexError, StopIteration) as error:
+        print(json.dumps({'ok': False, 'error': str(error)}))
+        sys.exit(1)
+print(json.dumps(result))

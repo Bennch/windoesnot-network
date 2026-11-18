@@ -376,6 +376,10 @@ impl AdwNetworkWindow {
             }
         }
 
+        let firewall_widget = crate::ui::firewall_page::new();
+        let firewall_page = view_stack.add_titled(&firewall_widget, Some("firewall"), crate::desktop::tr("Firewall"));
+        firewall_page.set_icon_name(Some("security-high-symbolic"));
+
         let no_network_page_widget = adw::StatusPage::builder()
             .title(crate::desktop::tr("No Networks Available"))
             .description(crate::desktop::tr("No network hardware detected. Check your hardware or restart NetworkManager."))
@@ -814,13 +818,14 @@ impl AdwNetworkWindow {
         let navigation = gtk4::ListBox::new();
         navigation.add_css_class("wdn-navigation");
         navigation.set_activate_on_single_click(true);
-        let names = ["wifi", "ethernet", "hotspot", "devices", "profiles"];
+        let names = ["wifi", "ethernet", "hotspot", "devices", "profiles", "firewall"];
         for (name, title, icon) in [
             ("wifi", "Wi-Fi", "network-wireless-symbolic"),
             ("ethernet", "Ethernet", "network-wired-symbolic"),
             ("hotspot", "Hotspot", "network-wireless-hotspot-symbolic"),
             ("devices", "Devices", "computer-symbolic"),
             ("profiles", "Profiles", "network-workgroup-symbolic"),
+            ("firewall", "Firewall", "security-high-symbolic"),
         ] {
             let row = crate::desktop::nav_row(icon, crate::desktop::tr(title));
             navigation.append(&row);
@@ -1099,6 +1104,18 @@ impl AdwNetworkWindow {
             }
             glib::ControlFlow::Continue
         });
+
+        // `windoesnot-network --page firewall` (also for an already running instance) lands directly on a page.
+        {
+            let page_stack = view_stack.clone();
+            let show_page = gtk4::gio::SimpleAction::new("show-page", Some(glib::VariantTy::STRING));
+            show_page.connect_activate(move |_, value| {
+                if let Some(name) = value.and_then(|v| v.get::<String>()) {
+                    page_stack.set_visible_child_name(&name);
+                }
+            });
+            window.add_action(&show_page);
+        }
 
         let condition = adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
