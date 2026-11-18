@@ -1,0 +1,319 @@
+#!/usr/bin/python3 -I
+"""WinDoesNot firewall helper (runs as root through pkexec).
+
+Owns exactly one nftables table, `inet windoesnot`; other tables are never touched. All policy lives in
+/var/lib/windoesnot/firewall/state.json (world readable, so the UI needs no password to read it) and is
+re-applied from there at boot (windoesnot-firewall.service) and when a network connection changes
+(NetworkManager dispatcher). Every change is syntax-checked (nft -c) and loaded atomically in one transaction.
+
+Contract with the UI: docs/dev/codex-20261118/CONTRACT-FIREWALL-HELPER.md
+"""
+import fcntl
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+STATE_DIR = Path(os.environ.get('WINDOESNOT_FIREWALL_DIR', '/var/lib/windoesnot/firewall'))
+NFT = os.environ.get('WINDOESNOT_FIREWALL_NFT', '/usr/bin/nft')
+PROFILES = ('home', 'public', 'strict')
+PRIVATE_V4 = ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16')
+PRIVATE_V6 = ('fe80::/10', 'fc00::/7')
+# Container, VM and tunnel bridges: traffic from guests to the host must keep working.
+INTERNAL_PREFIXES = ('docker', 'br-', 'virbr', 'vmnet', 'veth', 'podman', 'cni', 'lxc', 'lxd', 'incus', 'vboxnet')
+TEMPLATES = {
+    'localsend': [('tcp', 53317, 53317), ('udp', 53317, 53317)],
+    'smb': [('tcp', 445, 445), ('tcp', 139, 139), ('udp', 137, 138)],
+    'printing': [('udp', 5353, 5353), ('tcp', 631, 631)],
+    'ssh': [('tcp', 22, 22)],
+    'web': [('tcp', 80, 80), ('tcp', 443, 443)],
+}
+_NAME = re.compile(r'^[\w .,()+\-äöüÄÖÜß]{1,48}$')
+_IFACE = re.compile(r'^[A-Za-z0-9_.:-]{1,15}$')
+_UUID = re.compile(r'^[0-9a-fA-F-]{8,64}$')
+
+
+class Fail(Exception):
+    pass
+
+
+def default_state():
+    return {'enabled': True, 'default_profile': 'public', 'updated': '', 'connections': {}, 'rules': [], 'active': {'table_loaded': False, 'interfaces': {}}}
+
+
+def load_state():
+    try:
+        data = json.loads((STATE_DIR / 'state.json').read_text())
+    except FileNotFoundError:
+        return default_state()
+    except (OSError, ValueError) as error:
+        raise Fail('state.json unreadable: %s' % error)
+    base = default_state()
+    base.update({key: data[key] for key in base if key in data})
+    return base
+
+
+def save_state(state):
+    STATE_DIR.mkdir(mode=0o755, parents=True, exist_ok=True)
+    state['updated'] = time.strftime('%Y-%m-%dT%H:%M:%S%z')
+    fd, tmp = tempfile.mkstemp(prefix='.state-', dir=STATE_DIR)
+    with os.fdopen(fd, 'w') as stream:
+        json.dump(state, stream, indent=1, sort_keys=True)
+        stream.write('\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, STATE_DIR / 'state.json')
+
+
+def run(*args, stdin=None):
+    return subprocess.run(args, input=stdin, text=True, capture_output=True, check=False)
+
+
+def active_interfaces():
+    """{interface: nm-uuid} of active connections, from NetworkManager (injectable for tests)."""
+    injected = os.environ.get('WINDOESNOT_FIREWALL_NM_JSON')
+    if injected:
+        return json.loads(injected)
+    result = run('nmcli', '-t', '-f', 'UUID,DEVICE,TYPE', 'connection', 'show', '--active')
+    mapping = {}
+    for line in result.stdout.splitlines():
+        parts = line.split(':')
+        if len(parts) >= 3 and parts[1] and parts[2] in ('802-3-ethernet', '802-11-wireless', 'wifi', 'ethernet', 'gsm', 'wireguard', 'vpn', 'tun'):
+            mapping[parts[1]] = parts[0]
+    return mapping
+
+
+def interface_profiles(state):
+    profiles = {}
+    for interface, uuid in active_interfaces().items():
+        if not _IFACE.fullmatch(interface):
+            continue
+        entry = state['connections'].get(uuid)
+        profiles[interface] = entry['profile'] if entry and entry.get('profile') in PROFILES else state['default_profile']
+    return profiles
+
+
+def source_expr(source):
+    if source == 'any':
+        return [('', '')]
+    if source == 'lan':
+        return [('ip saddr { %s }' % ', '.join(PRIVATE_V4), 'v4'), ('ip6 saddr { %s }' % ', '.join(PRIVATE_V6), 'v6')]
+    network = ipaddress.ip_network(source, strict=False)
+    return [('%s saddr %s' % ('ip' if network.version == 4 else 'ip6', network), 'v')]
+
+
+def rule_lines(rule):
+    ports = str(rule['port']) if rule['port'] == rule['end_port'] else '%d-%d' % (rule['port'], rule['end_port'])
+    verdict = 'drop' if rule['action'] == 'block' else 'accept'
+    return ['%s %s dport %s %s' % (expr, rule['protocol'], ports, verdict) for expr, _ in source_expr(rule['source'])]
+
+
+def generate(state, profiles, table_exists):
+    """The complete nft transaction for the current state (pure function, unit-testable)."""
+    out = ['add table inet windoesnot']
+    if table_exists:
+        out.append('delete table inet windoesnot')
+    out.append('table inet windoesnot {')
+    for profile in PROFILES:
+        out.append('  chain profile_%s {' % profile)
+        rules = [r for r in state['rules'] if r.get('enabled', True) and profile in r.get('profiles', [])]
+        for rule in sorted(rules, key=lambda r: r['action'] != 'block'):   # explicit blocks first
+            for line in rule_lines(rule):
+                out.append('    ' + line)
+        if profile == 'home':
+            out.append('    udp dport 5353 accept comment "mDNS: printers and devices in the home network"')
+        out.append('  }')
+    out.append('  chain input {')
+    out.append('    type filter hook input priority filter; policy drop;')
+    out.append('    ct state invalid drop')
+    out.append('    ct state established,related accept')
+    out.append('    iifname "lo" accept')
+    out.append('    meta l4proto { icmp, ipv6-icmp } accept')
+    out.append('    udp sport 67 udp dport 68 accept')
+    out.append('    udp sport 547 udp dport 546 accept')
+    for prefix in INTERNAL_PREFIXES:   # one rule each: nft would merge a set of adjacent wildcards into a range
+        out.append('    iifname "%s*" accept' % prefix)
+    for interface, profile in sorted(profiles.items()):
+        out.append('    iifname "%s" jump profile_%s' % (interface, profile))
+        out.append('    iifname "%s" drop' % interface)   # no fall-through into another profile's rules
+    # Interfaces NetworkManager does not manage (rare): the default profile, so nothing is accidentally open.
+    out.append('    jump profile_%s' % state['default_profile'])
+    out.append('  }')
+    out.append('}')
+    return '\n'.join(out) + '\n'
+
+
+def table_exists():
+    return run(NFT, 'list', 'table', 'inet', 'windoesnot').returncode == 0
+
+
+def apply(state, dry_run=False):
+    if not state['enabled']:
+        batch = 'add table inet windoesnot\ndelete table inet windoesnot\n'
+        profiles = {}
+    else:
+        profiles = interface_profiles(state)
+        batch = generate(state, profiles, table_exists=False)
+        batch = batch.replace('add table inet windoesnot\n', 'add table inet windoesnot\ndelete table inet windoesnot\n', 1)
+    check = run(NFT, '-c', '-f', '-', stdin=batch)
+    if check.returncode:
+        raise Fail('nft check failed: ' + check.stderr.strip())
+    if dry_run:
+        return batch
+    result = run(NFT, '-f', '-', stdin=batch)
+    if result.returncode:
+        raise Fail('nft load failed: ' + result.stderr.strip())
+    state['active'] = {'table_loaded': bool(state['enabled']), 'interfaces': profiles}
+    return batch
+
+
+def next_id(state):
+    numbers = [int(r['id'][1:]) for r in state['rules'] if re.fullmatch(r'r\d+', r.get('id', ''))]
+    return 'r%d' % (max(numbers, default=0) + 1)
+
+
+def parse_flags(args, allowed):
+    flags, positional = {}, []
+    iterator = iter(args)
+    for item in iterator:
+        if item.startswith('--'):
+            key = item[2:]
+            if key not in allowed:
+                raise Fail('unknown option --' + key)
+            try:
+                flags[key] = next(iterator)
+            except StopIteration:
+                raise Fail('--%s needs a value' % key)
+        else:
+            positional.append(item)
+    return flags, positional
+
+
+def validate_rule(flags):
+    name = flags.get('name', '')
+    if not _NAME.fullmatch(name):
+        raise Fail('invalid name')
+    protocol = flags.get('protocol')
+    if protocol not in ('tcp', 'udp'):
+        raise Fail('invalid protocol')
+    try:
+        port = int(flags['port'])
+        end_port = int(flags.get('end-port', port))
+    except (KeyError, ValueError):
+        raise Fail('invalid port')
+    if not 1 <= port <= end_port <= 65535:
+        raise Fail('invalid port range')
+    source = flags.get('source', 'lan')
+    if source not in ('lan', 'any'):
+        try:
+            source = str(ipaddress.ip_network(source, strict=False))
+        except ValueError:
+            raise Fail('invalid source')
+    profiles = [p for p in flags.get('profile', 'home').split(',') if p]
+    if not profiles or any(p not in PROFILES for p in profiles):
+        raise Fail('invalid profile')
+    action = flags.get('action', 'allow')
+    if action not in ('allow', 'block'):
+        raise Fail('invalid action')
+    return {'name': name, 'protocol': protocol, 'port': port, 'end_port': end_port, 'source': source,
+            'profiles': profiles, 'action': action, 'enabled': True}
+
+
+def command(argv):
+    if not argv:
+        raise Fail('usage: windoesnot-firewall <command>')
+    cmd, rest = argv[0], argv[1:]
+    STATE_DIR.mkdir(mode=0o755, parents=True, exist_ok=True)
+    with (STATE_DIR / 'lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = load_state()
+        result = {}
+        if cmd == 'init':               # write defaults without touching the kernel (image build, first boot)
+            if not (STATE_DIR / 'state.json').exists():
+                save_state(state)
+            return {'ok': True}
+        if cmd in ('enable', 'disable'):
+            state['enabled'] = cmd == 'enable'
+        elif cmd == 'add-rule':
+            flags, _ = parse_flags(rest, {'name', 'protocol', 'template', 'port', 'end-port', 'source', 'profile', 'action'})
+            rule = validate_rule(flags)
+            rule['id'] = next_id(state)
+            rule['template'] = flags.get('template') if flags.get('template') in TEMPLATES else None
+            state['rules'].append(rule)
+            result['id'] = rule['id']
+        elif cmd == 'remove-rule':
+            if len(rest) != 1:
+                raise Fail('remove-rule ID')
+            before = len(state['rules'])
+            state['rules'] = [r for r in state['rules'] if r['id'] != rest[0]]
+            if len(state['rules']) == before:
+                raise Fail('unknown rule')
+        elif cmd == 'set-rule':
+            flags, positional = parse_flags(rest, {'enabled'})
+            if len(positional) != 1 or flags.get('enabled') not in ('true', 'false'):
+                raise Fail('set-rule ID --enabled true|false')
+            hit = [r for r in state['rules'] if r['id'] == positional[0]]
+            if not hit:
+                raise Fail('unknown rule')
+            hit[0]['enabled'] = flags['enabled'] == 'true'
+        elif cmd == 'set-profile':
+            flags, positional = parse_flags(rest, {'name', 'interface'})
+            if len(positional) != 2 or not _UUID.fullmatch(positional[0]) or positional[1] not in PROFILES:
+                raise Fail('set-profile UUID home|public|strict')
+            entry = state['connections'].setdefault(positional[0], {})
+            entry['profile'] = positional[1]
+            if 'name' in flags and _NAME.fullmatch(flags['name']):
+                entry['name'] = flags['name']
+            if 'interface' in flags and _IFACE.fullmatch(flags['interface']):
+                entry['interface'] = flags['interface']
+        elif cmd == 'set-default-profile':
+            if len(rest) != 1 or rest[0] not in PROFILES:
+                raise Fail('set-default-profile home|public|strict')
+            state['default_profile'] = rest[0]
+        elif cmd == 'template':
+            flags, positional = parse_flags(rest, {'profile'})
+            if len(positional) != 2 or positional[0] not in TEMPLATES or positional[1] not in ('on', 'off'):
+                raise Fail('template NAME on|off')
+            profiles = [p for p in flags.get('profile', 'home').split(',') if p in PROFILES]
+            state['rules'] = [r for r in state['rules'] if r.get('template') != positional[0]]
+            if positional[1] == 'on':
+                for protocol, port, end_port in TEMPLATES[positional[0]]:
+                    rule = {'name': positional[0], 'protocol': protocol, 'port': port, 'end_port': end_port, 'source': 'lan',
+                            'profiles': profiles or ['home'], 'action': 'allow', 'enabled': True, 'template': positional[0]}
+                    rule['id'] = next_id(state)
+                    state['rules'].append(rule)
+        elif cmd == 'reset':
+            state = default_state()
+        elif cmd in ('reload', 'dry-run'):
+            pass
+        else:
+            raise Fail('unknown command ' + cmd)
+        batch = apply(state, dry_run=cmd == 'dry-run')
+        if cmd == 'dry-run':
+            return {'ok': True, 'batch': batch}
+        save_state(state)
+        result['ok'] = True
+        return result
+
+
+def main():
+    try:
+        result = command(sys.argv[1:])
+    except Fail as error:
+        print(json.dumps({'ok': False, 'error': str(error)}))
+        return 1
+    except Exception as error:   # never a traceback in the UI
+        print(json.dumps({'ok': False, 'error': 'internal error: %s' % error}))
+        return 1
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

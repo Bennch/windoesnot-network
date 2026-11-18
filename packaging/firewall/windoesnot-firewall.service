@@ -1,0 +1,18 @@
+[Unit]
+Description=WinDoesNot firewall (nftables table inet windoesnot)
+Documentation=https://windoesnot.me
+Wants=network-pre.target
+Before=network-pre.target NetworkManager.service
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Rules come from /var/lib/windoesnot/firewall/state.json. NetworkManager is not up yet at this point, so interfaces
+# fall back to the default profile (closed) until the dispatcher re-applies the per-network profiles.
+ExecStart=/usr/lib/windoesnot/windoesnot-firewall reload
+ExecReload=/usr/lib/windoesnot/windoesnot-firewall reload
+ExecStop=/usr/bin/nft delete table inet windoesnot
+
+[Install]
+WantedBy=multi-user.target

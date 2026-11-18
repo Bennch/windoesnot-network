@@ -1,0 +1,6 @@
+#!/bin/sh
+# NetworkManager dispatcher: a connection came up or went down, so apply each network's profile again.
+case "$2" in
+  up|down|vpn-up|vpn-down) /usr/lib/windoesnot/windoesnot-firewall reload >/dev/null 2>&1 || true ;;
+esac
+exit 0

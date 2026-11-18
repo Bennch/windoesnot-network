@@ -1,0 +1,5 @@
+post_install() {
+  # Defaults only (no kernel access): the service loads them at boot, an existing state is never overwritten.
+  /usr/lib/windoesnot/windoesnot-firewall init >/dev/null 2>&1 || true
+}
+post_upgrade() { post_install; }
