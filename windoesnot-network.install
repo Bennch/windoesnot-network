@@ -1,5 +1,16 @@
 post_install() {
-  # Defaults only (no kernel access): the service loads them at boot, an existing state is never overwritten.
+  # Defaults only (no kernel access); an existing state is never overwritten.
   /usr/lib/windoesnot/windoesnot-firewall init >/dev/null 2>&1 || true
 }
-post_upgrade() { post_install; }
+post_upgrade() {
+  post_install
+  # Move installations that still use ufw over to the WinDoesNot firewall, once. The state file marks the migration,
+  # so a user who later switches the firewall off is not switched back on by the next update.
+  if [ ! -e /var/lib/windoesnot/firewall/.migrated ]; then
+    if systemctl is-enabled --quiet ufw.service 2>/dev/null || systemctl is-active --quiet ufw.service 2>/dev/null; then
+      systemctl disable --now ufw.service >/dev/null 2>&1 || true
+      systemctl enable --now windoesnot-firewall.service >/dev/null 2>&1 || true
+    fi
+    : > /var/lib/windoesnot/firewall/.migrated 2>/dev/null || true
+  fi
+}
