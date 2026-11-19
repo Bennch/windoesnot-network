@@ -222,6 +222,10 @@ impl EthernetPage {
             page.update_enabled_state(enabled);
 
             glib::spawn_future_local(async move {
+                // Showing the real state on open must not re-activate the connection (a brief outage, auth errors).
+                if matches!(nm::is_ethernet_enabled().await, Ok(current) if current == enabled) {
+                    return;
+                }
                 match nm::set_ethernet_enabled(enabled).await {
                     Ok(_) => {
                         if enabled {

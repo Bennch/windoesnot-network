@@ -802,6 +802,9 @@ impl AdwNetworkWindow {
 
         let header = adw::HeaderBar::builder().title_widget(&title_box).build();
         header.set_centering_policy(adw::CenteringPolicy::Strict);
+        // The window already has the desktop's own title bar with a close button; a second one is redundant.
+        header.set_show_end_title_buttons(false);
+        header.set_show_start_title_buttons(false);
 
         // Settings live in the sidebar; no second entry in the header.
 

@@ -432,6 +432,10 @@ impl WifiPage {
 
             page.app_state.set_wifi_enabled(enabled);
             glib::spawn_future_local(async move {
+                // Setting the switch from the real state (on open) must not write that state back to NetworkManager.
+                if matches!(nm::is_wifi_enabled().await, Ok(current) if current == enabled) {
+                    return;
+                }
                 match nm::set_wifi_enabled(enabled).await {
                     Ok(_) => {
                         if enabled {
