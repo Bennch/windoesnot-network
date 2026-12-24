@@ -557,6 +557,10 @@ impl AdwNetworkWindow {
         let devices_page_ref = devices_stack_page.clone();
         let profiles_page_ref = profiles_stack_page.clone();
         let view_stack_ref = view_stack.clone();
+        // The sidebar list stays transparent until the first hardware check has
+        // hidden the modules this computer lacks, so no entry flashes up and vanishes.
+        let nav_reveal: Rc<RefCell<Option<gtk4::Widget>>> = Rc::new(RefCell::new(None));
+        let nav_reveal_for_visibility = nav_reveal.clone();
         let module_layout_for_visibility = module_layout_state.clone();
         let module_availability_for_visibility = module_availability_state.clone();
         let edit_modules_box_for_visibility = edit_modules_box.clone();
@@ -566,6 +570,7 @@ impl AdwNetworkWindow {
         let no_network_widget_for_visibility = no_network_page_widget.clone();
         let no_network_action_for_visibility = no_network_action.clone();
         let update_visibility = move || {
+            let nav_reveal_for_visibility = nav_reveal_for_visibility.clone();
             let no_network_page_ref = no_network_page_ref.clone();
             let wifi_page_ref = wifi_page_ref.clone();
             let hotspot_page_ref = hotspot_page_ref.clone();
@@ -590,6 +595,12 @@ impl AdwNetworkWindow {
 
                 let layout = module_layout_for_visibility.borrow().clone();
                 let resolved = layout.resolve_visible(availability);
+
+                // Reveal the sidebar list once the pages below have their final visibility.
+                let reveal = nav_reveal_for_visibility.borrow_mut().take();
+                if let Some(navigation) = reveal {
+                    glib::idle_add_local_once(move || navigation.set_opacity(1.0));
+                }
 
                 // Show global empty page when no hardware modules available
                 if !resolved.any_visible() {
@@ -820,6 +831,8 @@ impl AdwNetworkWindow {
         sidebar.append(&crate::desktop::brand(crate::desktop::tr("Network")));
         let navigation = gtk4::ListBox::new();
         navigation.add_css_class("wdn-navigation");
+        navigation.set_opacity(0.0);
+        nav_reveal.borrow_mut().replace(navigation.clone().upcast());
         navigation.set_activate_on_single_click(true);
         let names = ["wifi", "ethernet", "hotspot", "devices", "profiles", "firewall"];
         for (name, title, icon) in [
