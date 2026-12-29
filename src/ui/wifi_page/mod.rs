@@ -1,6 +1,6 @@
 // * ./src/ui/wifi_page/mod.rs
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -25,6 +25,7 @@ pub struct WifiPage {
     pub widget: gtk4::Box,
     toast_overlay: adw::ToastOverlay,
     wifi_switch: adw::SwitchRow,
+    syncing_switch: Rc<Cell<bool>>,
     #[allow(dead_code)]
     search_entry: gtk4::SearchEntry,
     hidden_network_button: gtk4::Button,
@@ -74,6 +75,7 @@ impl WifiPage {
 
         // WiFi Toggle
         let wifi_switch = adw::SwitchRow::builder().title(crate::desktop::tr("Use Wi-Fi")).build();
+        let syncing_switch = Rc::new(Cell::new(false));
 
         let switch_group = adw::PreferencesGroup::new();
         switch_group.add(&wifi_switch);
@@ -307,6 +309,7 @@ impl WifiPage {
             widget,
             toast_overlay,
             wifi_switch: wifi_switch.clone(),
+            syncing_switch: syncing_switch.clone(),
             search_entry: search_entry.clone(),
             hidden_network_button: hidden_network_button.clone(),
             refresh_button: refresh_button.clone(),
@@ -403,7 +406,9 @@ impl WifiPage {
             match nm::is_wifi_enabled().await {
                 Ok(enabled) => {
                     page_ref.app_state.set_wifi_enabled(enabled);
+                    page_ref.syncing_switch.set(true);
                     page_ref.wifi_switch.set_active(enabled);
+                    page_ref.syncing_switch.set(false);
                     page_ref.update_filter_controls(enabled);
                     if enabled {
                         page_ref.refresh_networks(false).await;
@@ -422,6 +427,7 @@ impl WifiPage {
         // WiFi switch handler
         let page_ref = page.clone();
         wifi_switch.connect_active_notify(move |switch| {
+            if page_ref.syncing_switch.get() { return; }
             let enabled = switch.is_active();
             let page = page_ref.clone();
 
@@ -450,6 +456,12 @@ impl WifiPage {
                     Err(e) => {
                         log::error!("Failed to toggle WiFi: {}", e);
                         page.show_toast(&format!("Failed to toggle WiFi: {}", e));
+                        let actual = nm::is_wifi_enabled().await.unwrap_or(!enabled);
+                        page.syncing_switch.set(true);
+                        page.wifi_switch.set_active(actual);
+                        page.syncing_switch.set(false);
+                        page.app_state.set_wifi_enabled(actual);
+                        page.update_filter_controls(actual);
                     }
                 }
             });
@@ -1422,7 +1434,7 @@ impl WifiPage {
             }
             Err(e) => {
                 log::error!("Connection failed: {}", e);
-                self.show_toast(&format!("Failed to connect: {}", e));
+                self.show_toast(crate::desktop::tr("Connection failed."));
             }
         }
     }
@@ -1443,7 +1455,7 @@ impl WifiPage {
             }
             Err(e) => {
                 log::error!("Connection failed: {}", e);
-                self.show_toast(&format!("Failed to connect: {}", e));
+                self.show_toast(crate::desktop::tr("Connection failed."));
             }
         }
     }
@@ -1496,7 +1508,7 @@ impl WifiPage {
                 }
 
                 log::error!("Connection failed: {}", e);
-                self.show_toast(&format!("Failed to connect: {}", e));
+                self.show_toast(crate::desktop::tr("Connection failed."));
             }
         }
     }

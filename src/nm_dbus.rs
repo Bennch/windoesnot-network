@@ -81,6 +81,18 @@ pub const NM_ACTIVE_CONNECTION_STATE_ACTIVATED: u32 = 2;
 pub const NM_ACTIVE_CONNECTION_STATE_DEACTIVATING: u32 = 3;
 pub const NM_ACTIVE_CONNECTION_STATE_DEACTIVATED: u32 = 4;
 
+#[cfg(test)]
+mod activation_tests {
+    use super::*;
+
+    #[test]
+    fn only_activated_state_reports_success() {
+        assert!(matches!(NmDbusClient::activation_state_result(NM_ACTIVE_CONNECTION_STATE_ACTIVATING, 0), Ok(None)));
+        assert!(matches!(NmDbusClient::activation_state_result(NM_ACTIVE_CONNECTION_STATE_ACTIVATED, 0), Ok(Some(()))));
+        assert!(NmDbusClient::activation_state_result(NM_ACTIVE_CONNECTION_STATE_DEACTIVATED, 7).is_err());
+    }
+}
+
 pub const NM_CONNECTIVITY_UNKNOWN: u32 = 0;
 pub const NM_CONNECTIVITY_NONE: u32 = 1;
 pub const NM_CONNECTIVITY_PORTAL: u32 = 2;
@@ -477,6 +489,11 @@ impl NmDbusClient {
         Ok(settings)
     }
 
+    pub async fn get_connection_secrets(&self, path: &OwnedObjectPath, setting: &str) -> Result<SettingsMap> {
+        let conn = self.proxy(path.as_str(), NM_SETTINGS_CONN_IFACE).await?;
+        Ok(conn.call("GetSecrets", &(setting)).await?)
+    }
+
     pub async fn update_connection_settings(
         &self,
         path: &OwnedObjectPath,
@@ -661,6 +678,12 @@ impl NmDbusClient {
         &self,
         active_path: &OwnedObjectPath,
     ) -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(30), self.wait_for_activation_state(active_path))
+            .await
+            .map_err(|_| anyhow!("Connection activation timed out"))?
+    }
+
+    async fn wait_for_activation_state(&self, active_path: &OwnedObjectPath) -> Result<()> {
         let active = self.proxy(active_path.as_str(), NM_ACTIVE_CONN_IFACE).await?;
         let stream = active.receive_signal("StateChanged").await?;
 
@@ -1020,15 +1043,31 @@ impl NmDbusClient {
         Ok(conn.autoconnect.unwrap_or(false))
     }
 
-    pub async fn set_connection_zone_by_uuid(&self, uuid: &str, zone: &str) -> Result<()> {
+    pub async fn get_connection_autoconnect_by_uuid(&self, uuid: &str) -> Result<bool> {
+        let conn = self.find_connection_by_uuid(uuid).await?
+            .ok_or_else(|| anyhow!("Connection {} not found", uuid))?;
+        Ok(conn.autoconnect.unwrap_or(true))
+    }
+
+    pub async fn get_connection_zone_by_uuid(&self, uuid: &str) -> Result<Option<String>> {
+        let conn = self.find_connection_by_uuid(uuid).await?
+            .ok_or_else(|| anyhow!("Connection {} not found", uuid))?;
+        Ok(conn.zone)
+    }
+
+    pub async fn set_connection_zone_by_uuid(&self, uuid: &str, zone: Option<&str>) -> Result<()> {
         let conn = self
             .find_connection_by_uuid(uuid)
             .await?
             .ok_or_else(|| anyhow!("Connection {} not found", uuid))?;
 
         let mut settings = Self::clone_settings_map(&conn.settings)?;
-        Self::connection_section_mut(&mut settings, "connection")
-            .insert("zone".to_string(), Self::ov_str(zone));
+        let section = Self::connection_section_mut(&mut settings, "connection");
+        if let Some(zone) = zone {
+            section.insert("zone".to_string(), Self::ov_str(zone));
+        } else {
+            section.remove("zone");
+        }
         self.update_connection_settings(&conn.path, &settings).await
     }
 

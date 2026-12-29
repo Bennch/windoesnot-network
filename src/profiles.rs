@@ -93,26 +93,48 @@ pub async fn apply_profile_selection(
 
     let profile_zone = profile_name.trim().to_lowercase().replace([' ', '_'], "-");
 
-    let connections = NetworkManager::get_connections().await?;
-    for connection in connections
+    let connections: Vec<_> = NetworkManager::get_connections().await?
         .into_iter()
         .filter(is_connection_profile_eligible)
-    {
+        .collect();
+    let mut changes = Vec::new();
+    let mut zone_changes = Vec::new();
+    for connection in &connections {
         let should_enable = selected_uuids.contains(&connection.uuid);
-        nm::set_autoconnect_for_connection_uuid(&connection.uuid, should_enable).await?;
-
+        let original = nm::get_autoconnect_for_connection_uuid(&connection.uuid).await?;
+        if original != should_enable {
+            changes.push((connection.uuid.clone(), original, should_enable));
+        }
         if should_enable && !profile_zone.is_empty() {
-            if let Err(e) =
-                nm::set_connection_zone_for_connection_uuid(&connection.uuid, &profile_zone).await
-            {
-                log::warn!(
-                    "Failed to set connection zone for {} ({}): {}",
-                    connection.name,
-                    connection.uuid,
-                    e
-                );
+            let old_zone = nm::get_connection_zone_for_connection_uuid(&connection.uuid).await?;
+            if old_zone.as_deref() != Some(profile_zone.as_str()) {
+                zone_changes.push((connection.uuid.clone(), old_zone));
             }
         }
+    }
+    let mut previous: Vec<(String, bool)> = Vec::new();
+    for (uuid, original, should_enable) in changes {
+        if let Err(error) = nm::set_autoconnect_for_connection_uuid(&uuid, should_enable).await {
+            previous.push((uuid, original));
+            restore_autoconnect(previous).await;
+            return Err(error);
+        }
+        previous.push((uuid, original));
+    }
+
+    let mut changed_zones = Vec::new();
+    for (uuid, old_zone) in zone_changes {
+        if let Err(error) = nm::set_connection_zone_for_connection_uuid(&uuid, Some(&profile_zone)).await {
+            changed_zones.push((uuid, old_zone));
+            for (uuid, zone) in changed_zones.into_iter().rev() {
+                if let Err(rollback_error) = nm::set_connection_zone_for_connection_uuid(&uuid, zone.as_deref()).await {
+                    log::error!("Could not restore zone for {}: {}", uuid, rollback_error);
+                }
+            }
+            restore_autoconnect(previous).await;
+            return Err(error);
+        }
+        changed_zones.push((uuid, old_zone));
     }
 
     for (idx, profile) in profiles.iter_mut().enumerate() {
@@ -120,6 +142,14 @@ pub async fn apply_profile_selection(
     }
 
     Ok(())
+}
+
+async fn restore_autoconnect(previous: Vec<(String, bool)>) {
+    for (uuid, enabled) in previous.into_iter().rev() {
+        if let Err(error) = nm::set_autoconnect_for_connection_uuid(&uuid, enabled).await {
+            log::error!("Could not restore autoconnect for {}: {}", uuid, error);
+        }
+    }
 }
 
 pub async fn get_profile_eligible_connections() -> Result<Vec<Connection>> {

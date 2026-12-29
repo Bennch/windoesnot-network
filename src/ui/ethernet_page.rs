@@ -388,7 +388,7 @@ impl EthernetPage {
             self.empty_state.set_visible(true);
             self.empty_state.set_title(crate::desktop::tr("No Wired Connections"));
             self.empty_state
-                .set_description(Some("Connect an ethernet cable or create a wired profile"));
+                .set_description(Some(crate::desktop::tr("Connect an ethernet cable or create a wired profile")));
         }
     }
 
@@ -407,8 +407,8 @@ impl EthernetPage {
             .device
             .clone()
             .or_else(|| self.ethernet_devices.borrow().first().cloned())
-            .unwrap_or_else(|| "Unknown device".to_string());
-        let subtitle = format!("Connected • {}", device);
+            .unwrap_or_else(|| crate::desktop::tr("Unknown device").to_string());
+        let subtitle = format!("{} • {}", crate::desktop::tr("Connected"), device);
         self.connected_subtitle.set_text(&subtitle);
     }
 
@@ -420,10 +420,10 @@ impl EthernetPage {
             connection
                 .device
                 .clone()
-                .map(|dev| format!("Connected • {}", dev))
-                .unwrap_or_else(|| "Connected".to_string())
+                .map(|dev| format!("{} • {}", crate::desktop::tr("Connected"), dev))
+                .unwrap_or_else(|| crate::desktop::tr("Connected").to_string())
         } else {
-            "Not connected".to_string()
+            crate::desktop::tr("Not connected").to_string()
         };
         row.set_subtitle(&subtitle);
 
@@ -436,11 +436,11 @@ impl EthernetPage {
         row.add_prefix(&icon);
 
         let action_button = gtk4::Button::builder()
-            .label(if connection.active {
+            .label(crate::desktop::tr(if connection.active {
                 "Disconnect"
             } else {
                 "Connect"
-            })
+            }))
             .css_classes(vec!["flat".to_string()])
             .build();
         row.add_suffix(&action_button);
@@ -722,7 +722,7 @@ impl EthernetPage {
         } else {
             "Not connected"
         };
-        let status_label = gtk4::Label::new(Some(status_text));
+        let status_label = gtk4::Label::new(Some(crate::desktop::tr(status_text)));
         status_label.set_opacity(0.7);
 
         header_box.append(&icon);
@@ -735,20 +735,20 @@ impl EthernetPage {
         let mut items: Vec<(&'static str, String, String)> = Vec::new();
         items.push((
             "network-wired-symbolic",
-            "Type".to_string(),
-            "Ethernet".to_string(),
+            crate::desktop::tr("Type").to_string(),
+            crate::desktop::tr("Ethernet").to_string(),
         ));
         if let Some(dev) = connection.device.as_ref() {
-            items.push(("computer-symbolic", "Device".to_string(), dev.to_string()));
+            items.push(("computer-symbolic", crate::desktop::tr("Device").to_string(), dev.to_string()));
         }
         items.push((
             "view-refresh-symbolic",
-            "State".to_string(),
-            if connection.active {
+            crate::desktop::tr("State").to_string(),
+            crate::desktop::tr(if connection.active {
                 "Connected"
             } else {
                 "Disconnected"
-            }
+            })
             .to_string(),
         ));
 

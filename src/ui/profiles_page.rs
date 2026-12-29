@@ -792,7 +792,12 @@ impl ProfilesPage {
             }
             Err(e) => {
                 log::error!("Failed to toggle VPN {}: {}", name, e);
-                self.show_toast(&format!("Failed to update VPN \"{}\": {}", name, e));
+                if active {
+                    self.show_toast(&format!("Failed to update VPN \"{}\": {}", name, e));
+                } else {
+                    self.show_toast(crate::desktop::tr("Connection failed."));
+                }
+                self.refresh_profiles().await;
             }
         }
     }

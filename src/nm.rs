@@ -258,14 +258,16 @@ impl NetworkManager {
         let profiles = client.list_connections().await?;
         let active = client.list_active_connections().await?;
 
+        let interfaces: HashMap<String, String> = client.list_devices().await.unwrap_or_default()
+            .into_iter().map(|device| (device.path.to_string(), device.interface)).collect();
         let mut active_map: HashMap<String, (String, bool)> = HashMap::new();
         for conn in active {
             let device = conn
                 .devices
                 .first()
-                .map(|p| p.to_string())
-                .filter(|v| !v.is_empty() && v != "/");
-            active_map.insert(conn.uuid.clone(), (device.unwrap_or_default(), true));
+                .and_then(|path| interfaces.get(path.as_str()))
+                .cloned();
+            active_map.insert(conn.uuid.clone(), (device.unwrap_or_default(), conn.state == crate::nm_dbus::NM_ACTIVE_CONNECTION_STATE_ACTIVATED));
         }
 
         let mut out = Vec::new();
@@ -304,7 +306,8 @@ impl Connection {
 
     pub async fn activate(&self) -> Result<ConnectStatus> {
         let client = dbus_client().await?;
-        client.activate_connection_by_id(&self.name, None).await?;
+        let path = client.activate_connection_by_uuid(&self.uuid, None).await?;
+        client.wait_for_active_connection_activated(&path).await?;
         Ok(ConnectStatus::Connected)
     }
 
@@ -589,10 +592,9 @@ pub async fn list_supported_vpn_connections() -> Result<Vec<VpnConnection>> {
 pub async fn activate_vpn_connection(uuid: &str) -> Result<()> {
     // * Use activate_vpn_connection_by_uuid — VPNs need "/" as device path,
     // * not an actual ethernet/wifi device (causes UnknownDevice error otherwise)
-    dbus_client()
-        .await?
-        .activate_vpn_connection_by_uuid(uuid)
-        .await?;
+    let client = dbus_client().await?;
+    let path = client.activate_vpn_connection_by_uuid(uuid).await?;
+    client.wait_for_active_connection_activated(&path).await?;
     Ok(())
 }
 
@@ -619,6 +621,8 @@ pub async fn get_wireguard_connection_config(uuid: &str) -> Result<WireGuardConn
         return Err(anyhow!("Connection {} is not a WireGuard VPN", uuid));
     }
 
+    let secrets = client.get_connection_secrets(&profile.path, "wireguard").await
+        .map_err(|_| anyhow!("Could not read WireGuard secrets"))?;
     let addresses = collect_address_strings(&profile.settings);
     let dns_servers = collect_dns_strings(&profile.settings);
     let interface_name = profile
@@ -626,19 +630,18 @@ pub async fn get_wireguard_connection_config(uuid: &str) -> Result<WireGuardConn
         .clone()
         .unwrap_or_else(|| "wg0".to_string());
 
+    let private_key = secrets.get("wireguard")
+        .and_then(|section| section.get("private-key"))
+        .or_else(|| profile.settings.get("wireguard").and_then(|section| section.get("private-key")))
+        .and_then(value_string)
+        .filter(|key| !key.is_empty())
+        .ok_or_else(|| anyhow!("WireGuard private key is unavailable"))?;
     let mut config = WireGuardConnectionConfig {
         name: profile.id.clone(),
         interface_name,
         addresses,
         dns_servers,
-        private_key: Zeroizing::new(
-            profile
-                .settings
-                .get("wireguard")
-                .and_then(|section| section.get("private-key"))
-                .and_then(value_string)
-                .unwrap_or_default(),
-        ),
+        private_key: Zeroizing::new(private_key),
         mtu: profile
             .settings
             .get("wireguard")
@@ -647,23 +650,26 @@ pub async fn get_wireguard_connection_config(uuid: &str) -> Result<WireGuardConn
         ..WireGuardConnectionConfig::default()
     };
 
-    for (section_name, section) in &profile.settings {
-        let Some(public_key) = section_name.strip_prefix("wireguard-peer.") else {
-            continue;
-        };
-        config.public_key = public_key.to_string();
-        config.endpoint = section
-            .get("endpoint")
-            .and_then(value_string)
-            .unwrap_or_default();
-        config.preshared_key = section.get("preshared-key").and_then(value_string).map(Zeroizing::new);
-        config.persistent_keepalive = section.get("persistent-keepalive").and_then(value_u32);
-        config.allowed_ips = section
-            .get("allowed-ips")
-            .and_then(value_string_list)
-            .unwrap_or_else(|| vec!["0.0.0.0/0".to_string(), "::/0".to_string()]);
-        break;
+    let peers = profile.settings.get("wireguard")
+        .and_then(|section| section.get("peers"))
+        .and_then(value_peer_list)
+        .ok_or_else(|| anyhow!("WireGuard peer settings are unavailable"))?;
+    if peers.len() != 1 {
+        return Err(anyhow!("WireGuard editor requires exactly one peer"));
     }
+    let peer = peers.into_iter().next().unwrap();
+    config.public_key = peer.get("public-key").and_then(value_string).unwrap_or_default();
+    config.endpoint = peer.get("endpoint").and_then(value_string).unwrap_or_default();
+    config.allowed_ips = peer.get("allowed-ips").and_then(value_string_list).unwrap_or_default();
+    config.persistent_keepalive = peer.get("persistent-keepalive").and_then(value_u32);
+    let secret_peer = secrets.get("wireguard")
+        .and_then(|section| section.get("peers"))
+        .and_then(value_peer_list)
+        .and_then(|peers| peers.into_iter().find(|candidate| candidate.get("public-key").and_then(value_string).as_deref() == Some(config.public_key.as_str())));
+    config.preshared_key = secret_peer.as_ref()
+        .and_then(|peer| peer.get("preshared-key"))
+        .or_else(|| peer.get("preshared-key"))
+        .and_then(value_string).map(Zeroizing::new);
 
     Ok(config)
 }
@@ -901,7 +907,15 @@ pub async fn set_autoconnect_for_connection_uuid(uuid: &str, enabled: bool) -> R
         .await
 }
 
-pub async fn set_connection_zone_for_connection_uuid(uuid: &str, zone: &str) -> Result<()> {
+pub async fn get_autoconnect_for_connection_uuid(uuid: &str) -> Result<bool> {
+    dbus_client().await?.get_connection_autoconnect_by_uuid(uuid).await
+}
+
+pub async fn get_connection_zone_for_connection_uuid(uuid: &str) -> Result<Option<String>> {
+    dbus_client().await?.get_connection_zone_by_uuid(uuid).await
+}
+
+pub async fn set_connection_zone_for_connection_uuid(uuid: &str, zone: Option<&str>) -> Result<()> {
     dbus_client()
         .await?
         .set_connection_zone_by_uuid(uuid, zone)
@@ -929,10 +943,9 @@ pub async fn connect_hidden_network(
 }
 
 pub async fn activate_saved_connection(ssid: &str) -> Result<ConnectStatus> {
-    dbus_client()
-        .await?
-        .activate_connection_by_id(ssid, None)
-        .await?;
+    let client = dbus_client().await?;
+    let path = client.activate_connection_by_id(ssid, None).await?;
+    client.wait_for_active_connection_activated(&path).await?;
     Ok(ConnectStatus::Connected)
 }
 
@@ -1199,6 +1212,10 @@ fn value_u32(value: &OwnedValue) -> Option<u32> {
 
 fn value_string_list(value: &OwnedValue) -> Option<Vec<String>> {
     Vec::<String>::try_from(value.try_clone().ok()?).ok()
+}
+
+fn value_peer_list(value: &OwnedValue) -> Option<Vec<HashMap<String, OwnedValue>>> {
+    Vec::<HashMap<String, OwnedValue>>::try_from(value.try_clone().ok()?).ok()
 }
 
 fn value_string_map(value: &OwnedValue) -> Option<HashMap<String, String>> {
@@ -1494,6 +1511,22 @@ fn write_wireguard_import_file_in(
 mod wireguard_import_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn reads_networkmanager_wireguard_peer_shape() {
+        let peer = HashMap::from([
+            ("public-key".to_string(), owned_string("peer-key")),
+            ("endpoint".to_string(), owned_string("vpn.example:51820")),
+            ("allowed-ips".to_string(), OwnedValue::try_from(zvariant::Array::from(vec![
+                zvariant::Str::from("0.0.0.0/0"),
+                zvariant::Str::from("::/0"),
+            ])).unwrap()),
+        ]);
+        let encoded = OwnedValue::try_from(zvariant::Array::from(vec![peer])).unwrap();
+        let peers = value_peer_list(&encoded).unwrap();
+        assert_eq!(peers[0].get("endpoint").and_then(value_string).as_deref(), Some("vpn.example:51820"));
+        assert_eq!(peers[0].get("allowed-ips").and_then(value_string_list).unwrap(), vec!["0.0.0.0/0", "::/0"]);
+    }
 
     #[test]
     fn import_file_is_private_named_for_interface_and_removed() {

@@ -90,7 +90,7 @@ pub fn new() -> gtk4::ScrolledWindow {
                     row.set_expanded(expanded.borrow().contains(&name));
                     let expanded_state = expanded.clone(); let group_name = name.clone();
                     row.connect_expanded_notify(move |row| { if row.is_expanded() { expanded_state.borrow_mut().insert(group_name.clone()); } else { expanded_state.borrow_mut().remove(&group_name); } });
-                    row.set_title(&format!("{} · {} {}", name, shown.len(), tr("ports"))); row.set_subtitle(scope_label(max));
+                    row.set_title(&format!("{} · {} {}", name, shown.len(), tr(if shown.len() == 1 { "port" } else { "ports" }))); row.set_subtitle(scope_label(max));
                     let icon = gtk4::Image::from_icon_name(match max { 0 => "computer-symbolic", 1 => "changes-prevent-symbolic", 2 => "network-workgroup-symbolic", _ => "network-wired-symbolic" });
                     icon.add_css_class(match max { 0 | 1 => "success", 2 | 3 => "accent", _ => "warning" }); row.add_prefix(&icon);
                     for (port, protocol, addresses, exposure) in shown {

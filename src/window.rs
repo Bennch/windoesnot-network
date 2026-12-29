@@ -923,24 +923,20 @@ impl AdwNetworkWindow {
                             .unwrap_or(nm::InternetConnectivity::Unknown);
                         let (suffix, css_class) = match connectivity {
                             nm::InternetConnectivity::Full => ("", "status-online"),
-                            nm::InternetConnectivity::NoInternet => {
-                                (" • No internet", "status-offline")
-                            }
-                            nm::InternetConnectivity::Portal => {
-                                (" • Login required", "status-offline")
-                            }
-                            nm::InternetConnectivity::Limited => (" • Limited", "status-offline"),
-                            nm::InternetConnectivity::Unknown => {
-                                (" • Checking internet", "status-offline")
-                            }
+                            nm::InternetConnectivity::NoInternet => ("No internet", "status-offline"),
+                            nm::InternetConnectivity::Portal => ("Login required", "status-offline"),
+                            nm::InternetConnectivity::Limited => ("Limited", "status-offline"),
+                            nm::InternetConnectivity::Unknown => ("Checking internet", "status-offline"),
                         };
                         status_icon.set_icon_name(Some(icon_name(
                             "network-wired-symbolic",
                             &["network-wired", "network-transmit-receive-symbolic"][..],
                         )));
-                        status_label.set_text(&format!("Connected (Wired){suffix}"));
+                        let detail = if suffix.is_empty() { String::new() } else { format!(" • {}", crate::desktop::tr(suffix)) };
+                        status_label.set_text(&format!("{}{}", crate::desktop::tr("Connected (Wired)"), detail));
                         status_pill.set_tooltip_text(Some(&format!(
-                            "Wired connection: {} • {}",
+                            "{}: {} • {}",
+                            crate::desktop::tr("Wired connection"),
                             conn_name,
                             connectivity.as_label()
                         )));
