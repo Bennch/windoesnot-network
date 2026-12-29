@@ -643,12 +643,12 @@ impl ProfilesPage {
 
     async fn delete_profile(&self, profile_name: &str) {
         let dialog = adw::AlertDialog::builder()
-            .heading("Delete Profile?")
+            .heading(crate::desktop::tr("Delete Profile?"))
             .body(format!("This will delete profile \"{}\".", profile_name))
             .default_response("delete")
             .close_response("cancel")
             .build();
-        dialog.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
+        dialog.add_responses(&[("cancel", crate::desktop::tr("Cancel")), ("delete", crate::desktop::tr("Delete"))]);
         dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
 
         let response = if let Some(parent) = self.widget.root().and_downcast_ref::<gtk4::Window>() {
@@ -692,13 +692,13 @@ impl ProfilesPage {
 
     async fn create_vpn(&self) {
         let dialog = adw::AlertDialog::builder()
-            .heading("Create VPN")
-            .body("Choose how you want to create the VPN connection")
+            .heading(crate::desktop::tr("Create VPN"))
+            .body(crate::desktop::tr("Choose how you want to create the VPN connection"))
             .default_response("wireguard")
             .close_response("cancel")
             .build();
         dialog.add_responses(&[
-            ("cancel", "Cancel"),
+            ("cancel", crate::desktop::tr("Cancel")),
             ("wireguard", "WireGuard"),
             ("openvpn", "OpenVPN"),
         ]);
@@ -713,18 +713,18 @@ impl ProfilesPage {
             "wireguard" => match self.show_wireguard_editor(None).await {
                 Ok(Some(config)) => match nm::create_wireguard_connection(&config).await {
                     Ok(_) => {
-                        self.show_toast("WireGuard VPN created");
+                        self.show_toast(crate::desktop::tr("WireGuard VPN created"));
                         self.refresh_profiles().await;
                     }
                     Err(e) => {
                         log::error!("Failed to create WireGuard VPN: {}", e);
-                        self.show_toast(&format!("Failed to create WireGuard VPN: {}", e));
+                        self.show_toast(&format!("{}: {}", crate::desktop::tr("Failed to create WireGuard VPN"), e));
                     }
                 },
                 Ok(None) => {}
                 Err(e) => {
                     log::error!("Failed to open WireGuard editor: {}", e);
-                    self.show_toast(&format!("Failed to create WireGuard VPN: {}", e));
+                    self.show_toast(&format!("{}: {}", crate::desktop::tr("Failed to create WireGuard VPN"), e));
                 }
             },
             "openvpn" => match self.show_openvpn_editor(None).await {
@@ -757,18 +757,18 @@ impl ProfilesPage {
         match self.choose_import_file().await {
             Ok(Some(path)) => match nm::import_vpn_connection(&path).await {
                 Ok(_) => {
-                    self.show_toast("VPN imported");
+                    self.show_toast(crate::desktop::tr("VPN imported"));
                     self.refresh_profiles().await;
                 }
                 Err(e) => {
                     log::error!("Failed to import VPN: {}", e);
-                    self.show_toast(&format!("Failed to import VPN: {}", e));
+                    self.show_toast(&format!("{}: {}", crate::desktop::tr("Failed to import VPN"), e));
                 }
             },
             Ok(None) => {}
             Err(e) => {
                 log::error!("Failed to open import dialog: {}", e);
-                self.show_toast(&format!("Failed to import VPN: {}", e));
+                self.show_toast(&format!("{}: {}", crate::desktop::tr("Failed to import VPN"), e));
             }
         }
     }
@@ -820,7 +820,7 @@ impl ProfilesPage {
                                         ).await;
                                     }
                                 }
-                                self.show_toast("WireGuard VPN updated");
+                                self.show_toast(crate::desktop::tr("WireGuard VPN updated"));
                                 self.refresh_profiles().await;
                             }
                             Err(e) => {
@@ -832,12 +832,12 @@ impl ProfilesPage {
                     Ok(None) => {}
                     Err(e) => {
                         log::error!("Failed to open WireGuard editor: {}", e);
-                        self.show_toast(&format!("Failed to edit WireGuard VPN: {}", e));
+                        self.show_toast(&format!("{}: {}", crate::desktop::tr("Failed to edit WireGuard VPN"), e));
                     }
                 },
                 Err(e) => {
                     log::error!("Failed to load WireGuard VPN: {}", e);
-                    self.show_toast(&format!("Failed to load WireGuard VPN: {}", e));
+                    self.show_toast(&format!("{}: {}", crate::desktop::tr("Failed to load WireGuard VPN"), e));
                 }
             },
             VpnKind::OpenVpn => match nm::get_openvpn_connection_config(uuid).await {
@@ -873,12 +873,12 @@ impl ProfilesPage {
 
     async fn delete_vpn(&self, uuid: &str, name: &str) {
         let dialog = adw::AlertDialog::builder()
-            .heading("Delete VPN?")
-            .body(format!("This will delete VPN \"{}\".", name))
+            .heading(crate::desktop::tr("Delete VPN?"))
+            .body(format!("{} \"{}\"", crate::desktop::tr("This VPN will be deleted:"), name))
             .default_response("delete")
             .close_response("cancel")
             .build();
-        dialog.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
+        dialog.add_responses(&[("cancel", crate::desktop::tr("Cancel")), ("delete", crate::desktop::tr("Delete"))]);
         dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
 
         let response = if let Some(parent) = self.widget.root().and_downcast_ref::<gtk4::Window>() {
@@ -893,12 +893,12 @@ impl ProfilesPage {
 
         match nm::delete_vpn_connection(uuid).await {
             Ok(()) => {
-                self.show_toast(&format!("Deleted VPN: {}", name));
+                self.show_toast(&format!("{}: {}", crate::desktop::tr("VPN deleted"), name));
                 self.refresh_profiles().await;
             }
             Err(e) => {
                 log::error!("Failed to delete VPN {}: {}", name, e);
-                self.show_toast(&format!("Failed to delete VPN \"{}\": {}", name, e));
+                self.show_toast(&format!("{} \"{}\": {}", crate::desktop::tr("VPN could not be deleted"), name, e));
             }
         }
     }
@@ -908,8 +908,8 @@ impl ProfilesPage {
         let chooser = gtk4::FileChooserNative::builder()
             .title(crate::desktop::tr("Import VPN"))
             .action(gtk4::FileChooserAction::Open)
-            .accept_label("Import")
-            .cancel_label("Cancel")
+            .accept_label(crate::desktop::tr("Import"))
+            .cancel_label(crate::desktop::tr("Cancel"))
             .build();
 
         if let Some(parent) = self.widget.root().and_downcast_ref::<gtk4::Window>() {
@@ -1002,12 +1002,12 @@ impl ProfilesPage {
 
         let dialog = adw::AlertDialog::builder()
             .heading(heading)
-            .body("Set a profile name and choose connections for this profile")
+            .body(crate::desktop::tr("Set a profile name and choose connections for this profile"))
             .extra_child(&content_box)
             .default_response("save")
             .close_response("cancel")
             .build();
-        dialog.add_responses(&[("cancel", "Cancel"), ("save", "Save")]);
+        dialog.add_responses(&[("cancel", crate::desktop::tr("Cancel")), ("save", crate::desktop::tr("Save"))]);
         dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
 
         let response = if let Some(parent) = self.widget.root().and_downcast_ref::<gtk4::Window>() {
@@ -1127,16 +1127,16 @@ impl ProfilesPage {
 
         let dialog = adw::AlertDialog::builder()
             .heading(if existing.is_some() {
-                "Edit WireGuard VPN"
+                crate::desktop::tr("Edit WireGuard VPN")
             } else {
-                "New WireGuard VPN"
+                crate::desktop::tr("New WireGuard VPN")
             })
-            .body("Enter the basic WireGuard interface and peer details")
+            .body(crate::desktop::tr("Enter the basic WireGuard interface and peer details"))
             .extra_child(&body)
             .default_response("save")
             .close_response("cancel")
             .build();
-        dialog.add_responses(&[("cancel", "Cancel"), ("save", "Save")]);
+        dialog.add_responses(&[("cancel", crate::desktop::tr("Cancel")), ("save", crate::desktop::tr("Save"))]);
         dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
 
         let response = if let Some(parent) = self.widget.root().and_downcast_ref::<gtk4::Window>() {
@@ -1160,14 +1160,14 @@ impl ProfilesPage {
             || public_key.is_empty()
             || endpoint.is_empty()
         {
-            self.show_toast("Name, interface, keys, and endpoint are required");
+            self.show_toast(crate::desktop::tr("Name, interface, keys, and endpoint are required"));
             return Ok(None);
         }
 
         let addresses = split_csv(addresses_entry.text().as_str());
         let allowed_ips = split_csv(allowed_ips_entry.text().as_str());
         if addresses.is_empty() || allowed_ips.is_empty() {
-            self.show_toast("Addresses and allowed IPs are required");
+            self.show_toast(crate::desktop::tr("Addresses and allowed IPs are required"));
             return Ok(None);
         }
 
@@ -1217,16 +1217,16 @@ impl ProfilesPage {
 
         let dialog = adw::AlertDialog::builder()
             .heading(if existing.is_some() {
-                "Edit OpenVPN Profile"
+                crate::desktop::tr("Edit OpenVPN Profile")
             } else {
-                "New OpenVPN Profile"
+                crate::desktop::tr("New OpenVPN Profile")
             })
-            .body("This creates a basic OpenVPN profile. Certificates and advanced options can still be imported from a .ovpn file.")
+            .body(crate::desktop::tr("This creates a basic OpenVPN profile. Certificates and advanced options can still be imported from a .ovpn file."))
             .extra_child(&body)
             .default_response("save")
             .close_response("cancel")
             .build();
-        dialog.add_responses(&[("cancel", "Cancel"), ("save", "Save")]);
+        dialog.add_responses(&[("cancel", crate::desktop::tr("Cancel")), ("save", crate::desktop::tr("Save"))]);
         dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
 
         let response = if let Some(parent) = self.widget.root().and_downcast_ref::<gtk4::Window>() {
@@ -1242,7 +1242,7 @@ impl ProfilesPage {
         let name = name_entry.text().trim().to_string();
         let remote = remote_entry.text().trim().to_string();
         if name.is_empty() || remote.is_empty() {
-            self.show_toast("Connection name and remote server are required");
+            self.show_toast(crate::desktop::tr("Connection name and remote server are required"));
             return Ok(None);
         }
 
@@ -1255,11 +1255,11 @@ impl ProfilesPage {
 
     async fn confirm_active_profile_save(&self) -> bool {
         let dialog = adw::AlertDialog::builder()
-            .heading("This profile is active. Save changes?")
+            .heading(crate::desktop::tr("This profile is active. Save changes?"))
             .default_response("save")
             .close_response("cancel")
             .build();
-        dialog.add_responses(&[("cancel", "Cancel"), ("save", "Save")]);
+        dialog.add_responses(&[("cancel", crate::desktop::tr("Cancel")), ("save", crate::desktop::tr("Save"))]);
         dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
 
         let response = if let Some(parent) = self.widget.root().and_downcast_ref::<gtk4::Window>() {
