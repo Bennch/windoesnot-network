@@ -1399,6 +1399,11 @@ async fn import_wireguard_config(
         }
     }
 
+    // nmcli connects what it imports; editing a disconnected VPN must not connect it.
+    if existing_uuid.is_some() && !was_active {
+        client.deactivate_connection_by_uuid(&imported.uuid).await.ok();
+    }
+
     if reconnect_if_active && was_active {
         activate_vpn_connection(&imported.uuid).await.ok();
     }
