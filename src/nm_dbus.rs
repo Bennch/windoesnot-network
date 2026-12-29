@@ -1280,6 +1280,11 @@ impl NmDbusClient {
 
         for dev in devices {
             if enabled {
+                if dev.active_connection.as_ref().and_then(|path| active_by_path.get(path.as_str()))
+                    .is_some_and(|conn| conn.conn_type == "802-3-ethernet"
+                        && conn.state == NM_ACTIVE_CONNECTION_STATE_ACTIVATED) {
+                    continue;
+                }
                 let exact = ethernet_connections
                     .iter()
                     .copied()
@@ -1292,7 +1297,7 @@ impl NmDbusClient {
 
                 if let Some(conn) = candidate {
                     used_connection_paths.insert(conn.path.to_string());
-                    let _: OwnedObjectPath = nm
+                    let active_path: OwnedObjectPath = nm
                         .call(
                             "ActivateConnection",
                             &(conn.path.clone(), dev.path.clone(), root.clone()),
@@ -1301,6 +1306,12 @@ impl NmDbusClient {
                         .with_context(|| {
                             format!("Failed to activate ethernet on {}", dev.interface)
                         })?;
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(30),
+                        self.wait_for_active_connection_activated(&active_path),
+                    )
+                    .await
+                    .with_context(|| format!("Timed out activating ethernet on {}", dev.interface))??;
                 }
             } else if let Some(active_path) = dev.active_connection {
                 if dev.interface.contains('.') || dev.interface.contains(':') {
@@ -1322,13 +1333,26 @@ impl NmDbusClient {
             }
         }
 
+        if !enabled {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while self.is_ethernet_enabled().await? {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+                Ok::<(), anyhow::Error>(())
+            })
+            .await
+            .context("Timed out deactivating ethernet")??;
+        } else if !self.is_ethernet_enabled().await? {
+            return Err(anyhow!("No ethernet connection was activated"));
+        }
+
         Ok(())
     }
 
     pub async fn is_ethernet_enabled(&self) -> Result<bool> {
-        let devices = self.get_ethernet_devices().await?;
-        Ok(devices.into_iter().any(|d| {
-            d.state != NM_DEVICE_STATE_UNAVAILABLE && d.state != NM_DEVICE_STATE_UNMANAGED
+        Ok(self.list_active_connections().await?.iter().any(|conn| {
+            (conn.conn_type == "802-3-ethernet" || conn.conn_type == "ethernet")
+                && conn.state == NM_ACTIVE_CONNECTION_STATE_ACTIVATED
         }))
     }
 

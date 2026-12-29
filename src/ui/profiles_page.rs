@@ -820,7 +820,7 @@ impl ProfilesPage {
                             }
                             Err(e) => {
                                 log::error!("Failed to update WireGuard VPN: {}", e);
-                                self.show_toast(&format!("Failed to update WireGuard VPN: {}", e));
+                                self.show_toast(crate::desktop::tr("The VPN could not be saved. Your previous profile was kept."));
                             }
                         }
                     }

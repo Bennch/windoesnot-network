@@ -3,6 +3,8 @@
 use anyhow::{anyhow, Result};
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::HashMap;
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use tokio::fs;
@@ -1336,14 +1338,7 @@ async fn import_wireguard_config(
         .map(|vpn| vpn.active)
         .unwrap_or(false);
 
-    if let Some(uuid) = existing_uuid {
-        client.deactivate_connection_by_uuid(uuid).await.ok();
-        client.delete_connection_by_uuid(uuid).await?;
-    }
-
-    let temp_path = build_temp_wireguard_path(&config.name);
-    let contents = build_wireguard_config_text(config);
-    fs::write(&temp_path, contents).await?;
+    let (temp_dir, temp_path) = write_wireguard_import_file(config)?;
     let import_result = run_nmcli_command(&[
         "connection",
         "import",
@@ -1353,25 +1348,56 @@ async fn import_wireguard_config(
         temp_path.to_string_lossy().as_ref(),
     ])
     .await;
-    let _ = fs::remove_file(&temp_path).await;
+    drop(temp_dir);
     import_result?;
 
     let after = list_supported_vpn_connections().await?;
-    let imported = after
-        .iter()
-        .find(|vpn| {
-            !before.iter().any(|existing| existing.uuid == vpn.uuid)
-                && vpn.kind == VpnKind::WireGuard
-        })
-        .cloned()
-        .or_else(|| {
-            after.into_iter().find(|vpn| {
-                vpn.kind == VpnKind::WireGuard && vpn.name == sanitized_wireguard_name(&config.name)
-            })
-        })
+    let mut imported = None;
+    for vpn in after.iter().filter(|vpn| {
+        !before.iter().any(|existing| existing.uuid == vpn.uuid)
+            && vpn.kind == VpnKind::WireGuard
+    }) {
+        if client.find_connection_by_uuid(&vpn.uuid).await?
+            .is_some_and(|profile| profile.interface_name.as_deref() == Some(config.interface_name.trim())) {
+            imported = Some(vpn.clone());
+            break;
+        }
+    }
+    let imported = imported
         .ok_or_else(|| anyhow!("WireGuard connection was imported but could not be located"))?;
 
-    rename_connection_uuid(&imported.uuid, config.name.trim()).await?;
+    let prepare_result = async {
+        let profile = client
+            .find_connection_by_uuid(&imported.uuid)
+            .await?
+            .ok_or_else(|| anyhow!("Imported WireGuard profile could not be verified"))?;
+        if profile.interface_name.as_deref() != Some(config.interface_name.trim()) {
+            return Err(anyhow!("Imported WireGuard interface does not match"));
+        }
+        rename_connection_uuid(&imported.uuid, config.name.trim()).await?;
+        let renamed = client.find_connection_by_uuid(&imported.uuid).await?
+            .ok_or_else(|| anyhow!("Imported WireGuard profile could not be verified"))?;
+        if renamed.id != config.name.trim() {
+            return Err(anyhow!("Imported WireGuard profile name does not match"));
+        }
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    if let Err(error) = prepare_result {
+        client.delete_connection_by_uuid(&imported.uuid).await.ok();
+        return Err(error);
+    }
+
+    if let Some(uuid) = existing_uuid {
+        client.deactivate_connection_by_uuid(uuid).await.ok();
+        if let Err(error) = client.delete_connection_by_uuid(uuid).await {
+            client.delete_connection_by_uuid(&imported.uuid).await.ok();
+            if was_active {
+                activate_vpn_connection(uuid).await.ok();
+            }
+            return Err(error);
+        }
+    }
 
     if reconnect_if_active && was_active {
         activate_vpn_connection(&imported.uuid).await.ok();
@@ -1419,27 +1445,85 @@ fn build_wireguard_config_text(config: &WireGuardConnectionConfig) -> String {
 ")
 }
 
-fn build_temp_wireguard_path(name: &str) -> std::path::PathBuf {
-    let mut sanitized = sanitized_wireguard_name(name);
-    if sanitized.is_empty() {
-        sanitized = format!("adw-network-{}", Uuid::new_v4());
+fn write_wireguard_import_file(
+    config: &WireGuardConnectionConfig,
+) -> Result<(tempfile::TempDir, std::path::PathBuf)> {
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .ok_or_else(|| anyhow!("XDG_RUNTIME_DIR is not set"))?;
+    if !Path::new(&runtime_dir).is_absolute() {
+        return Err(anyhow!("XDG_RUNTIME_DIR must be absolute"));
     }
-    std::env::temp_dir().join(format!("{sanitized}.conf"))
+    write_wireguard_import_file_in(config, Path::new(&runtime_dir))
 }
 
-fn sanitized_wireguard_name(name: &str) -> String {
-    name.trim()
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_string()
+fn write_wireguard_import_file_in(
+    config: &WireGuardConnectionConfig,
+    runtime_dir: &Path,
+) -> Result<(tempfile::TempDir, std::path::PathBuf)> {
+    let interface = config.interface_name.trim();
+    if interface.is_empty()
+        || interface.len() > 15
+        || interface == "."
+        || interface == ".."
+        || !interface
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+    {
+        return Err(anyhow!("Invalid WireGuard interface name"));
+    }
+    let dir = tempfile::Builder::new()
+        .prefix("windoesnot-wireguard-")
+        .tempdir_in(runtime_dir)?;
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+    let path = dir.path().join(format!("{interface}.conf"));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    file.write_all(build_wireguard_config_text(config).as_bytes())?;
+    Ok((dir, path))
+}
+
+#[cfg(test)]
+mod wireguard_import_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn import_file_is_private_named_for_interface_and_removed() {
+        let runtime = tempfile::tempdir().unwrap();
+        let config = WireGuardConnectionConfig {
+            name: "My VPN".into(),
+            interface_name: "wg.test".into(),
+            private_key: Zeroizing::new("secret-key".into()),
+            ..Default::default()
+        };
+        let (dir, path) = write_wireguard_import_file_in(&config, runtime.path()).unwrap();
+        assert_eq!(path.file_name().unwrap(), "wg.test.conf");
+        assert_eq!(
+            std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(std::fs::read_to_string(&path).unwrap().contains("secret-key"));
+        let parent = dir.path().to_path_buf();
+        drop(dir);
+        assert!(!parent.exists());
+    }
+
+    #[test]
+    fn import_file_rejects_unsafe_interface_name() {
+        let runtime = tempfile::tempdir().unwrap();
+        let config = WireGuardConnectionConfig {
+            interface_name: "../other".into(),
+            ..Default::default()
+        };
+        assert!(write_wireguard_import_file_in(&config, runtime.path()).is_err());
+    }
 }
 
 async fn run_nmcli_command(args: &[&str]) -> Result<()> {

@@ -7,7 +7,7 @@
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita::{self as adw, prelude::*};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::nm::{self, Connection, DeviceType, NetworkManager};
@@ -17,6 +17,7 @@ pub struct EthernetPage {
     pub widget: gtk4::Box,
     toast_overlay: adw::ToastOverlay,
     ethernet_switch: adw::SwitchRow,
+    syncing_switch: Rc<Cell<bool>>,
     refresh_button: gtk4::Button,
     spinner: gtk4::Spinner,
     operation_status_label: gtk4::Label,
@@ -36,6 +37,7 @@ impl Clone for EthernetPage {
             widget: self.widget.clone(),
             toast_overlay: self.toast_overlay.clone(),
             ethernet_switch: self.ethernet_switch.clone(),
+            syncing_switch: self.syncing_switch.clone(),
             refresh_button: self.refresh_button.clone(),
             spinner: self.spinner.clone(),
             operation_status_label: self.operation_status_label.clone(),
@@ -73,6 +75,7 @@ impl EthernetPage {
 
         // Ethernet Toggle
         let ethernet_switch = adw::SwitchRow::builder().title(crate::desktop::tr("Use Ethernet")).build();
+        let syncing_switch = Rc::new(Cell::new(false));
 
         let switch_group = adw::PreferencesGroup::new();
         switch_group.add(&ethernet_switch);
@@ -171,6 +174,7 @@ impl EthernetPage {
             widget,
             toast_overlay,
             ethernet_switch: ethernet_switch.clone(),
+            syncing_switch,
             refresh_button: refresh_button.clone(),
             spinner: spinner.clone(),
             operation_status_label: operation_status_label.clone(),
@@ -202,8 +206,7 @@ impl EthernetPage {
         glib::spawn_future_local(async move {
             match nm::is_ethernet_enabled().await {
                 Ok(enabled) => {
-                    page_ref.ethernet_switch.set_active(enabled);
-                    page_ref.update_enabled_state(enabled);
+                    page_ref.show_ethernet_state(enabled);
                     if enabled {
                         page_ref.refresh_connections().await;
                     }
@@ -217,30 +220,34 @@ impl EthernetPage {
         // Ethernet switch handler
         let page_ref = page.clone();
         ethernet_switch.connect_active_notify(move |switch| {
+            if page_ref.syncing_switch.get() {
+                return;
+            }
             let enabled = switch.is_active();
             let page = page_ref.clone();
             page.update_enabled_state(enabled);
+            switch.set_sensitive(false);
 
             glib::spawn_future_local(async move {
-                // Showing the real state on open must not re-activate the connection (a brief outage, auth errors).
-                if matches!(nm::is_ethernet_enabled().await, Ok(current) if current == enabled) {
-                    return;
+                if let Err(e) = nm::set_ethernet_enabled(enabled).await {
+                    log::error!("Failed to toggle ethernet: {}", e);
+                    page.show_toast(&format!("Failed to change Ethernet state: {}", e));
                 }
-                match nm::set_ethernet_enabled(enabled).await {
-                    Ok(_) => {
-                        if enabled {
-                            page.refresh_connections().await;
-                        } else {
-                            page.clear_connections();
-                            page.show_disabled_state();
-                        }
-                    }
+                let actual = match nm::is_ethernet_enabled().await {
+                    Ok(actual) => actual,
                     Err(e) => {
-                        log::error!("Failed to toggle ethernet: {}", e);
-                        // * Use operation-specific ethernet toggle failure messaging.
-                        page.show_toast(&format!("Failed to change Ethernet state: {}", e));
+                        log::error!("Failed to check ethernet state after toggle: {}", e);
+                        !enabled
                     }
+                };
+                page.show_ethernet_state(actual);
+                if actual {
+                    page.refresh_connections().await;
+                } else {
+                    page.clear_connections();
+                    page.show_disabled_state();
                 }
+                page.ethernet_switch.set_sensitive(true);
             });
         });
 
@@ -254,6 +261,13 @@ impl EthernetPage {
         });
 
         page
+    }
+
+    fn show_ethernet_state(&self, enabled: bool) {
+        self.syncing_switch.set(true);
+        self.ethernet_switch.set_active(enabled);
+        self.syncing_switch.set(false);
+        self.update_enabled_state(enabled);
     }
 
     async fn refresh_connections(&self) {

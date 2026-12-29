@@ -603,6 +603,7 @@ pub fn tr(english: &'static str) -> &'static str {
         "Upload quota" => "Uploadkontingent",
         "Upload speed limit" => "Maximale Uploadgeschwindigkeit",
         "Use Ethernet" => "Ethernet verwenden",
+        "The VPN could not be saved. Your previous profile was kept." => "Das VPN konnte nicht gespeichert werden. Das bisherige Profil bleibt erhalten.",
         "Use Wi-Fi" => "WLAN verwenden",
         "Use icons only in top navigation" => "Nur Symbole in der Navigation anzeigen",
         "Username" => "Benutzername",
