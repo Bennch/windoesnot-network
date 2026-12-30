@@ -126,6 +126,12 @@ fn hotspot_band_for_nm(band: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
+/// NetworkManager stores IPv4 addresses as u32 with the octets in memory (network) order.
+/// `u32::from(Ipv4Addr)` yields the big-endian numeric value, which is byte-swapped on little-endian hosts.
+fn ipv4_to_nm_u32(addr: Ipv4Addr) -> u32 {
+    u32::from_ne_bytes(addr.octets())
+}
+
 fn hotspot_channel_for_nm(channel: &str) -> Option<u32> {
     let trimmed = channel.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
@@ -1098,7 +1104,7 @@ impl NmDbusClient {
         let dns_u32: Vec<u32> = dns_servers
             .iter()
             .filter_map(|raw| raw.parse::<Ipv4Addr>().ok())
-            .map(u32::from)
+            .map(ipv4_to_nm_u32)
             .collect();
 
         if dns_u32.is_empty() {
@@ -1653,5 +1659,17 @@ impl NmDbusClient {
         });
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod ipv4_nm_order_tests {
+    use super::*;
+
+    #[test]
+    fn nm_u32_keeps_octet_memory_order() {
+        let v = ipv4_to_nm_u32(Ipv4Addr::new(9, 9, 9, 10));
+        assert_eq!(v.to_ne_bytes(), [9, 9, 9, 10]);
+        assert_eq!(Ipv4Addr::from(v.to_ne_bytes()), Ipv4Addr::new(9, 9, 9, 10));
     }
 }
