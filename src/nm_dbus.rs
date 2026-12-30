@@ -160,6 +160,16 @@ pub struct DbusConnectionProfile {
     pub settings: SettingsMap,
 }
 
+/// A Wi-Fi/Ethernet profile with the properties the DNS page cares about.
+#[derive(Debug, Clone)]
+pub struct DnsTarget {
+    pub id: String,
+    pub uuid: String,
+    pub active: bool,
+    pub kind: crate::dns::ConnKind,
+    pub props: crate::dns::Props,
+}
+
 #[derive(Debug, Clone)]
 pub struct DbusActiveConnection {
     pub path: OwnedObjectPath,
@@ -1105,6 +1115,202 @@ impl NmDbusClient {
         }
 
         self.update_connection_settings(&conn.path, &settings).await
+    }
+
+    /// NetworkManager version string, e.g. "1.46.0".
+    pub async fn get_nm_version(&self) -> Result<String> {
+        Ok(self.nm_proxy.get_property("Version").await?)
+    }
+
+    /// `DnsManager.Mode` of NetworkManager ("systemd-resolved", "dnsmasq",
+    /// "default", "none", ...). `connection.dns-over-tls` only has an effect
+    /// when this is "systemd-resolved".
+    pub async fn get_dns_manager_mode(&self) -> Result<String> {
+        let dns = self
+            .proxy(
+                "/org/freedesktop/NetworkManager/DnsManager",
+                "org.freedesktop.NetworkManager.DnsManager",
+            )
+            .await?;
+        Ok(dns.get_property("Mode").await?)
+    }
+
+    /// Wi-Fi/Ethernet profiles (hotspot/AP profiles excluded) with their DNS
+    /// related properties and whether they are currently activated.
+    pub async fn list_dns_targets(&self) -> Result<Vec<DnsTarget>> {
+        let active: HashSet<String> = self
+            .list_active_connections()
+            .await?
+            .into_iter()
+            .filter(|a| a.state == 2)
+            .map(|a| a.uuid)
+            .collect();
+        let mut out = Vec::new();
+        for conn in self.list_connections().await? {
+            let is_wifi = matches!(conn.conn_type.as_str(), "802-11-wireless" | "wifi");
+            let is_wired = matches!(conn.conn_type.as_str(), "802-3-ethernet" | "ethernet");
+            if !is_wifi && !is_wired {
+                continue;
+            }
+            if is_wifi
+                && Self::get_setting_string(&conn.settings, "802-11-wireless", "mode").as_deref() == Some("ap")
+            {
+                continue;
+            }
+            out.push(DnsTarget {
+                active: active.contains(&conn.uuid),
+                kind: if is_wifi { crate::dns::ConnKind::Wifi } else { crate::dns::ConnKind::Wired },
+                props: Self::dns_props_from_settings(&conn.settings),
+                id: conn.id,
+                uuid: conn.uuid,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Decode NM wire types (`ipv4.dns` = `au` in network byte order,
+    /// `ipv6.dns` = `aay`) into the pure `dns::Props` map.
+    fn dns_props_from_settings(settings: &SettingsMap) -> crate::dns::Props {
+        use crate::dns::Val;
+        use std::net::Ipv6Addr;
+        let mut props = crate::dns::Props::new();
+        let get = |section: &str, key: &str| settings.get(section).and_then(|s| s.get(key));
+        if let Some(v) = get("ipv4", "dns").and_then(|v| Vec::<u32>::try_from(v.try_clone().ok()?).ok()) {
+            let list = v.into_iter().map(|n| Ipv4Addr::from(n.to_ne_bytes()).to_string()).collect();
+            props.insert(crate::dns::KEY_V4_DNS.into(), Val::Strs(list));
+        }
+        if let Some(v) = get("ipv6", "dns").and_then(|v| Vec::<Vec<u8>>::try_from(v.try_clone().ok()?).ok()) {
+            let list = v
+                .into_iter()
+                .filter_map(|b| <[u8; 16]>::try_from(b).ok())
+                .map(|b| Ipv6Addr::from(b).to_string())
+                .collect();
+            props.insert(crate::dns::KEY_V6_DNS.into(), Val::Strs(list));
+        }
+        for (section, key, name) in [
+            ("ipv4", "ignore-auto-dns", crate::dns::KEY_V4_IGNORE_AUTO),
+            ("ipv6", "ignore-auto-dns", crate::dns::KEY_V6_IGNORE_AUTO),
+        ] {
+            if let Some(b) = get(section, key).and_then(Self::value_bool) {
+                props.insert(name.into(), Val::Bool(b));
+            }
+        }
+        for (section, key, name) in [
+            ("ipv4", "dns-data", crate::dns::KEY_V4_DNS_DATA),
+            ("ipv6", "dns-data", crate::dns::KEY_V6_DNS_DATA),
+        ] {
+            if let Some(list) = get(section, key).and_then(|v| Vec::<String>::try_from(v.try_clone().ok()?).ok()) {
+                props.insert(name.into(), Val::Strs(list));
+            }
+        }
+        for (section, key, name) in [
+            ("connection", "dns-over-tls", crate::dns::KEY_DOT),
+            ("ipv6", "ip6-privacy", crate::dns::KEY_IP6_PRIVACY),
+            ("connection", "llmnr", crate::dns::KEY_LLMNR),
+            ("connection", "mdns", crate::dns::KEY_MDNS),
+        ] {
+            if let Some(i) = get(section, key).and_then(|v| i32::try_from(v.try_clone().ok()?).ok()) {
+                props.insert(name.into(), Val::Int(i));
+            }
+        }
+        for (section, key, name) in [
+            ("ipv4", "dhcp-send-hostname", crate::dns::KEY_V4_HOSTNAME),
+            ("ipv6", "dhcp-send-hostname", crate::dns::KEY_V6_HOSTNAME),
+        ] {
+            if let Some(b) = get(section, key).and_then(Self::value_bool) {
+                props.insert(name.into(), Val::Bool(b));
+            }
+        }
+        for (section, name) in [
+            ("802-11-wireless", crate::dns::KEY_WIFI_MAC),
+            ("802-3-ethernet", crate::dns::KEY_ETH_MAC),
+        ] {
+            if let Some(v) = get(section, "cloned-mac-address").and_then(Self::value_string) {
+                props.insert(name.into(), Val::Str(v));
+            }
+        }
+        props
+    }
+
+    /// Write a set of DNS property changes (from `dns::build_changes` /
+    /// `dns::reset_changes`) into the stored profile. Removals never create
+    /// sections that do not exist yet.
+    pub async fn apply_dns_changes_by_uuid(&self, uuid: &str, changes: &[crate::dns::Change]) -> Result<()> {
+        use crate::dns::Val;
+        let conn = self
+            .find_connection_by_uuid(uuid)
+            .await?
+            .ok_or_else(|| anyhow!("Connection {} not found", uuid))?;
+        let mut settings = Self::clone_settings_map(&conn.settings)?;
+        for change in changes {
+            let (section, key) = change
+                .key
+                .split_once('.')
+                .ok_or_else(|| anyhow!("Bad DNS property key {}", change.key))?;
+            match &change.value {
+                None => {
+                    if let Some(sec) = settings.get_mut(section) {
+                        sec.remove(key);
+                    }
+                }
+                Some(value) => {
+                    let is_new = !settings.contains_key(section);
+                    if is_new && matches!(value, Val::Strs(l) if l.is_empty()) {
+                        continue;
+                    }
+                    let sec = Self::connection_section_mut(&mut settings, section);
+                    if is_new && matches!(section, "ipv4" | "ipv6") {
+                        // A bare IP section without a method fails verification.
+                        sec.insert("method".to_string(), Self::ov_str("auto"));
+                    }
+                    let encoded: OwnedValue = match (key, value) {
+                        ("dns-data", Val::Strs(list)) => Self::ov_str_array(list)?,
+                        ("dns", Val::Strs(list)) if section == "ipv4" => {
+                            let nums: Vec<u32> = list
+                                .iter()
+                                .filter_map(|s| s.parse::<Ipv4Addr>().ok())
+                                .map(|a| u32::from_ne_bytes(a.octets()))
+                                .collect();
+                            Self::ov_u32_array(nums)?
+                        }
+                        ("dns", Val::Strs(list)) => {
+                            let addrs: Vec<Vec<u8>> = list
+                                .iter()
+                                .filter_map(|s| s.parse::<std::net::Ipv6Addr>().ok())
+                                .map(|a| a.octets().to_vec())
+                                .collect();
+                            OwnedValue::try_from(zvariant::Value::from(addrs))?
+                        }
+                        (_, Val::Str(v)) => Self::ov_str(v),
+                        (_, Val::Bool(b)) => (*b).into(),
+                        (_, Val::Int(i)) => (*i).into(),
+                        (_, Val::Strs(_)) => return Err(anyhow!("Unexpected value for {}", change.key)),
+                    };
+                    sec.insert(key.to_string(), encoded);
+                }
+            }
+        }
+        self.update_connection_settings(&conn.path, &settings).await
+    }
+
+    /// Best-effort live apply of the stored settings to the devices of an
+    /// active connection (Device.Reapply). Returns Err if NM refuses (some
+    /// properties need a reconnect).
+    pub async fn reapply_dns_for_uuid(&self, uuid: &str) -> Result<()> {
+        let Some(active) = self
+            .list_active_connections()
+            .await?
+            .into_iter()
+            .find(|a| a.uuid == uuid && a.state == 2)
+        else {
+            return Ok(());
+        };
+        for dev_path in active.devices {
+            let dev = self.proxy(dev_path.as_str(), NM_DEVICE_IFACE).await?;
+            let empty: SettingsMap = HashMap::new();
+            let _: () = dev.call("Reapply", &(&empty, 0u64, 0u32)).await?;
+        }
+        Ok(())
     }
 
     pub async fn reapply_connection(&self, id: &str) -> Result<()> {

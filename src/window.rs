@@ -376,6 +376,10 @@ impl AdwNetworkWindow {
             }
         }
 
+        let dns_widget = crate::ui::dns_page::new();
+        let dns_page = view_stack.add_titled(&dns_widget, Some("dns"), crate::desktop::tr("DNS"));
+        dns_page.set_icon_name(Some("network-server-symbolic"));
+
         let firewall_widget = crate::ui::firewall_page::new();
         let firewall_page = view_stack.add_titled(&firewall_widget, Some("firewall"), crate::desktop::tr("Firewall"));
         firewall_page.set_icon_name(Some("security-high-symbolic"));
@@ -834,13 +838,14 @@ impl AdwNetworkWindow {
         navigation.set_opacity(0.0);
         nav_reveal.borrow_mut().replace(navigation.clone().upcast());
         navigation.set_activate_on_single_click(true);
-        let names = ["wifi", "ethernet", "hotspot", "devices", "profiles", "firewall"];
+        let names = ["wifi", "ethernet", "hotspot", "devices", "profiles", "dns", "firewall"];
         for (name, title, icon) in [
             ("wifi", "Wi-Fi", "network-wireless-symbolic"),
             ("ethernet", "Ethernet", "network-wired-symbolic"),
             ("hotspot", "Hotspot", "network-wireless-hotspot-symbolic"),
             ("devices", "Devices", "computer-symbolic"),
             ("profiles", "Profiles", "network-workgroup-symbolic"),
+            ("dns", "DNS", "network-server-symbolic"),
             ("firewall", "Firewall", "security-high-symbolic"),
         ] {
             let row = crate::desktop::nav_row(icon, crate::desktop::tr(title));
@@ -1117,7 +1122,7 @@ impl AdwNetworkWindow {
             glib::ControlFlow::Continue
         });
 
-        // `windoesnot-network --page firewall` (also for an already running instance) lands directly on a page.
+        // `windoesnot-network --page dns` / `--page firewall` (also for an already running instance) lands directly on a page.
         {
             let page_stack = view_stack.clone();
             let show_page = gtk4::gio::SimpleAction::new("show-page", Some(glib::VariantTy::STRING));

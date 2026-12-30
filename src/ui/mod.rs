@@ -2,6 +2,7 @@
 
 pub mod common;
 pub mod devices_page;
+pub mod dns_page;
 pub mod ethernet_page;
 pub mod firewall_page;
 pub mod hotspot_page;

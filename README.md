@@ -99,6 +99,33 @@ Current app version: `1.0.2`
 - open a per-device policy dialog directly from the list
 - show mobile-data controls through ModemManager when available
 
+### 🔒 DNS and network privacy
+
+`windoesnot-network --page dns` opens the **DNS** page.
+
+- **Assignment**: automatic (router, not encrypted) or encrypted DNS with a provider from a clickable list
+  (Quad9, Mullvad, DNS0.eu, AdGuard recommended first; Cloudflare incl. malware/family variants, Google,
+  CleanBrowsing family, NextDNS via *Custom*) or your own servers (`ip` or `ip#tls.name`).
+- **Mode**: *Opportunistic* (TLS when the server supports it) or *Strict* (only encrypted; if it fails there is no
+  name resolution, captive portals may not open; a warning is shown). Strict needs NetworkManager >= 1.42.
+- Applies to the active connection or all Wi-Fi/Ethernet profiles; the current state is read back from NetworkManager.
+  **Reset to automatic** removes all DNS properties again. **Test** parses `resolvectl status` (green/amber result).
+- **Network privacy** (per connection, default "unchanged"): private Wi-Fi/Ethernet MAC address, IPv6 privacy
+  addresses, do not send the computer name, LLMNR/mDNS off, plus a one-click *Public network* preset.
+  Wi-Fi scan MAC randomisation is a global NetworkManager setting (`[device] wifi.scan-rand-mac-address`), not per connection.
+
+Encrypted DNS hides lookups from the local network and ISP; the provider you pick still sees them. It is not a VPN and
+does not make you anonymous. "No logging" tags are statements of the providers, not guarantees.
+
+How it is stored (D-Bus `Settings.Connection.Update`, no shell): `ipv4/ipv6.dns-data` (`address#servername`, NM >= 1.42,
+otherwise `ipv4/ipv6.dns`), `ipv4/ipv6.ignore-auto-dns`, `connection.dns-over-tls` (1 opportunistic, 2 strict),
+`*.cloned-mac-address`, `ipv6.ip6-privacy`, `*.dhcp-send-hostname`, `connection.llmnr`, `connection.mdns`.
+
+**Requirement:** NetworkManager must use **systemd-resolved** (`[main] dns=systemd-resolved` in a NetworkManager
+`conf.d` drop-in, `systemd-resolved` enabled, `/etc/resolv.conf` pointing at the stub). The page reads
+`org.freedesktop.NetworkManager.DnsManager.Mode` and shows "Encrypted DNS needs systemd-resolved" otherwise; with any
+other DNS mode `dns-over-tls` has no effect. Decision logic and its tests live in `src/dns.rs` (`cargo test dns`).
+
 ### 🧭 Profiles and VPN
 
 - create connection profiles such as `Home`, `Work`, or `Public`

@@ -126,7 +126,7 @@ pub fn run() -> glib::ExitCode {
         let page = arguments.iter().position(|a| a == "--page").and_then(|i| arguments.get(i + 1)).cloned();
         build_ui(app);
         if let (Some(page), Some(window)) = (page, app.active_window()) {
-            if matches!(page.as_str(), "wifi" | "ethernet" | "hotspot" | "devices" | "profiles" | "firewall") {
+            if matches!(page.as_str(), "wifi" | "ethernet" | "hotspot" | "devices" | "profiles" | "dns" | "firewall") {
                 let _ = window.activate_action("win.show-page", Some(&page.to_variant()));
             }
         }
