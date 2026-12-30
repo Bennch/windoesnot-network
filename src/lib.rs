@@ -9,6 +9,7 @@ use std::io::Write;
 use crate::window::AdwNetworkWindow;
 
 pub mod config;
+pub mod dns;
 pub mod firewall_sockets;
 pub mod firewall_client;
 pub mod hotspot;
