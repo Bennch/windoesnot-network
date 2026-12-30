@@ -354,6 +354,15 @@ impl EthernetPage {
         self.empty_state.set_title(crate::desktop::tr("Ethernet is off"));
         self.empty_state
             .set_description(Some(crate::desktop::tr("Turn on Ethernet to manage wired connections")));
+
+        // Without a cable NetworkManager has nothing to activate: say that instead of "off".
+        let empty_state = self.empty_state.clone();
+        glib::spawn_future_local(async move {
+            if nm::is_ethernet_unplugged().await.unwrap_or(false) {
+                empty_state.set_title(crate::desktop::tr("No cable connected"));
+                empty_state.set_description(Some(crate::desktop::tr("Plug in a network cable")));
+            }
+        });
     }
 
     fn populate_connections(&self, connections: Vec<Connection>) {

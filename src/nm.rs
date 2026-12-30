@@ -382,6 +382,12 @@ pub async fn set_wifi_enabled(enabled: bool) -> Result<()> {
     dbus_client().await?.set_wifi_enabled(enabled).await
 }
 
+pub async fn is_ethernet_unplugged() -> Result<bool> {
+    let devices = dbus_client().await?.get_ethernet_devices().await?;
+    // NM_DEVICE_STATE_UNAVAILABLE: a wired device without carrier
+    Ok(!devices.is_empty() && devices.iter().all(|device| device.state == 20))
+}
+
 pub async fn is_ethernet_enabled() -> Result<bool> {
     dbus_client().await?.is_ethernet_enabled().await
 }

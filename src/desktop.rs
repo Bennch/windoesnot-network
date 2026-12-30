@@ -545,6 +545,8 @@ pub fn tr(english: &'static str) -> &'static str {
         "Edit rules" => "Regeln bearbeiten",
         "Endpoint" => "Endpunkt",
         "Ethernet is off" => "Ethernet ist ausgeschaltet",
+        "No cable connected" => "Kein Kabel verbunden",
+        "Plug in a network cable" => "Schließe ein Netzwerkkabel an",
         "Filter assignable connections" => "Zuordenbare Verbindungen filtern",
         "Forget Network" => "Netzwerk vergessen",
         "Frequency Band" => "Frequenzband",
